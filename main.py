@@ -25,8 +25,15 @@ def get_access_token():
     return res.json()["access_token"]
 
 def parse_team(team_node):
-    info_list = team_node["team"][0]
-    stats_list = team_node["team"][1]["team_stats"]["stats"]
+    # Yahoo 回傳的 team 陣列順序不固定（team_stats / team_points 可能互換位置），
+    # 所以用找的，不用固定索引，避免權限通了之後又卡 KeyError。
+    parts = team_node["team"]
+    info_list = next((p for p in parts if isinstance(p, list)), [])
+    stats_list = []
+    for part in parts:
+        if isinstance(part, dict) and "team_stats" in part:
+            stats_list = part["team_stats"].get("stats", [])
+            break
     t_id, t_name = "", "Unknown"
     for item in info_list:
         if isinstance(item, dict):
@@ -47,6 +54,14 @@ def main():
     base_url = f"https://fantasysports.yahooapis.com/fantasy/v2/league/nba.l.{LEAGUE_ID}"
 
     # 1. 抓取本週對戰 (含詳細錯誤印出)
+    # 診斷：列出這個 Token 能看到的聯盟
+    diag = requests.get(
+        "https://fantasysports.yahooapis.com/fantasy/v2/users;use_login=1/games;game_keys=nba/leagues?format=json",
+        headers=headers,
+    )
+    print("診斷 users/leagues 狀態：", diag.status_code)
+    print("診斷 users/leagues 內容：", diag.text[:2000])
+
     sb_res = requests.get(f"{base_url}/scoreboard?format=json", headers=headers)
     if sb_res.status_code != 200:
         print("Yahoo 詳細錯誤內容：", sb_res.text)
@@ -57,21 +72,29 @@ def main():
     matchups = sb_data["0"]["matchups"]
 
     my_matchup = None
+    seen_team_ids = []
     for k, v in matchups.items():
         if k == "count":
             continue
         teams_node = v["matchup"]["0"]["teams"]
         t1 = parse_team(teams_node["0"])
         t2 = parse_team(teams_node["1"])
+        seen_team_ids += [t1["id"], t2["id"]]
         if t1["id"] == MY_TEAM_ID:
             my_matchup = {"week": week, "me": t1, "opp": t2}
             break
         elif t2["id"] == MY_TEAM_ID:
             my_matchup = {"week": week, "me": t2, "opp": t1}
             break
+    if my_matchup is None:
+        # 多半是 MY_TEAM_ID secret 填錯格式（例如填了完整 team_key），
+        # 印出聯盟裡實際的 team_id 方便對照，不含任何密鑰。
+        print(f"找不到 MY_TEAM_ID={MY_TEAM_ID} 的對戰，聯盟 team_id 有：{seen_team_ids}")
 
     # 2. 抓取聯盟前 15 名可用球員
     fa_res = requests.get(f"{base_url}/players;status=A;sort=AR;count=15?format=json", headers=headers)
+    if fa_res.status_code != 200:
+        print("Yahoo 詳細錯誤內容（自由球員）：", fa_res.text)
     fa_res.raise_for_status()
     players_node = fa_res.json()["fantasy_content"]["league"][1]["players"]
 
