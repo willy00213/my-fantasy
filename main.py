@@ -1,124 +1,109 @@
-import base64
-import json
 import os
-from datetime import datetime, timezone
-
+import json
 import requests
+from datetime import datetime, timezone, timedelta
 
 CLIENT_ID = os.environ["YAHOO_CLIENT_ID"]
 CLIENT_SECRET = os.environ["YAHOO_CLIENT_SECRET"]
 REFRESH_TOKEN = os.environ["YAHOO_REFRESH_TOKEN"]
 LEAGUE_ID = os.environ["LEAGUE_ID"]
-MY_TEAM_ID = os.environ.get("MY_TEAM_ID", "")
+MY_TEAM_ID = str(os.environ["MY_TEAM_ID"])
 
-LEAGUE_KEY = f"nba.l.{LEAGUE_ID}"
+# Yahoo NBA 9-Cat 標準數據 ID 對照表
+STAT_MAP = {
+    "5": "FG%", "8": "FT%", "10": "3PTM",
+    "12": "PTS", "15": "REB", "16": "AST",
+    "17": "ST", "18": "BLK", "19": "TO"
+}
 
-
-def refresh_access_token() -> str:
-    basic = base64.b64encode(f"{CLIENT_ID}:{CLIENT_SECRET}".encode()).decode()
-    resp = requests.post(
+def get_access_token():
+    res = requests.post(
         "https://api.login.yahoo.com/oauth2/get_token",
-        headers={
-            "Authorization": f"Basic {basic}",
-            "Content-Type": "application/x-www-form-urlencoded",
-        },
-        data={
-            "grant_type": "refresh_token",
-            "redirect_uri": "oob",
-            "refresh_token": REFRESH_TOKEN,
-        },
-        timeout=30,
+        auth=(CLIENT_ID, CLIENT_SECRET),
+        data={"grant_type": "refresh_token", "refresh_token": REFRESH_TOKEN}
     )
-    resp.raise_for_status()
-    return resp.json()["access_token"]
+    res.raise_for_status()
+    return res.json()["access_token"]
 
-
-def yahoo_get(token: str, path: str) -> dict:
-    resp = requests.get(
-        f"https://fantasysports.yahooapis.com/fantasy/v2/{path}",
-        headers={"Authorization": f"Bearer {token}"},
-        params={"format": "json"},
-        timeout=30,
-    )
-    if not resp.ok:
-        print(f"Yahoo API {resp.status_code} for {path}: {resp.text[:500]}")
-    resp.raise_for_status()
-    return resp.json()
-
-
-def flatten(value):
-    if isinstance(value, list):
-        merged = {}
-        for item in value:
-            if isinstance(item, dict):
-                merged.update(flatten(item))
-        return merged
-    return value if isinstance(value, dict) else {}
-
-
-def parse_team(raw_team):
-    team = flatten(raw_team[0]) if isinstance(raw_team, list) else {}
+def parse_team(team_node):
+    info_list = team_node["team"][0]
+    stats_list = team_node["team"][1]["team_stats"]["stats"]
+    t_id, t_name = "", "Unknown"
+    for item in info_list:
+        if isinstance(item, dict):
+            if "team_id" in item:
+                t_id = str(item["team_id"])
+            if "name" in item:
+                t_name = item["name"]
     stats = {}
-    team_stats = flatten(raw_team[1] if len(raw_team) > 1 else {}).get("team_stats", {})
-    for entry in team_stats.get("stats", []):
-        stat = entry.get("stat", {})
-        stats[str(stat.get("stat_id"))] = stat.get("value")
-    return {
-        "team_id": str(team.get("team_id", "")),
-        "name": team.get("name", ""),
-        "is_my_team": str(team.get("team_id", "")) == MY_TEAM_ID,
-        "stats": stats,
-    }
-
-
-def parse_scoreboard(data: dict):
-    league = flatten(data["fantasy_content"]["league"][0])
-    scoreboard = flatten(data["fantasy_content"]["league"][1]).get("scoreboard", {})
-    matchups = []
-    raw = scoreboard.get("0", {}).get("matchups", {})
-    for key, value in raw.items():
-        if key == "count":
-            continue
-        matchup = value.get("matchup", {})
-        teams = matchup.get("0", {}).get("teams", {})
-        parsed = [parse_team(teams[k]["team"]) for k in teams if k != "count"]
-        matchups.append({"week": matchup.get("week"), "teams": parsed})
-    return {"league_name": league.get("name", ""), "matchups": matchups}
-
-
-def parse_free_agents(data: dict):
-    players = flatten(data["fantasy_content"]["league"][1]).get("players", {})
-    result = []
-    for key, value in players.items():
-        if key == "count":
-            continue
-        player = flatten(value["player"][0])
-        name = flatten(player.get("name", {})).get("full", "")
-        result.append({
-            "player_id": str(player.get("player_id", "")),
-            "name": name,
-            "position": player.get("display_position", ""),
-            "team": player.get("editorial_team_abbr", ""),
-            "status": player.get("status", ""),
-        })
-    return result[:15]
-
+    for s in stats_list:
+        sid = str(s["stat"]["stat_id"])
+        if sid in STAT_MAP:
+            stats[STAT_MAP[sid]] = s["stat"]["value"]
+    return {"id": t_id, "name": t_name, "stats": stats}
 
 def main():
-    token = refresh_access_token()
-    scoreboard = yahoo_get(token, f"league/{LEAGUE_KEY}/scoreboard")
-    free_agents = yahoo_get(
-        token, f"league/{LEAGUE_KEY}/players;status=FA;sort=AR;count=15"
-    )
+    token = get_access_token()
+    headers = {"Authorization": f"Bearer {token}"}
+    base_url = f"https://fantasysports.yahooapis.com/fantasy/v2/league/nba.l.{LEAGUE_ID}"
+
+    # 1. 抓取本週對戰 (Scoreboard)
+    sb_res = requests.get(f"{base_url}/scoreboard?format=json", headers=headers)
+    sb_res.raise_for_status()
+    sb_data = sb_res.json()["fantasy_content"]["league"][1]["scoreboard"]
+    week = sb_data.get("week", "?")
+    matchups = sb_data["0"]["matchups"]
+
+    my_matchup = None
+    for k, v in matchups.items():
+        if k == "count":
+            continue
+        teams_node = v["matchup"]["0"]["teams"]
+        t1 = parse_team(teams_node["0"])
+        t2 = parse_team(teams_node["1"])
+        if t1["id"] == MY_TEAM_ID:
+            my_matchup = {"week": week, "me": t1, "opp": t2}
+            break
+        elif t2["id"] == MY_TEAM_ID:
+            my_matchup = {"week": week, "me": t2, "opp": t1}
+            break
+
+    # 2. 抓取聯盟前 15 名可用球員 (Free Agents / Waivers，依本季實際排名排序)
+    fa_res = requests.get(f"{base_url}/players;status=A;sort=AR;count=15?format=json", headers=headers)
+    fa_res.raise_for_status()
+    players_node = fa_res.json()["fantasy_content"]["league"][1]["players"]
+
+    waiver_targets = []
+    for k, v in players_node.items():
+        if k == "count":
+            continue
+        p_info = v["player"][0]
+        p_name, p_team, p_pos, p_status = "", "", "", "健康"
+        for item in p_info:
+            if isinstance(item, dict):
+                if "name" in item:
+                    p_name = item["name"]["full"]
+                if "editorial_team_abbr" in item:
+                    p_team = item["editorial_team_abbr"]
+                if "display_position" in item:
+                    p_pos = item["display_position"]
+                if "status" in item:
+                    p_status = item["status"]
+        waiver_targets.append({
+            "name": p_name, "team": p_team, "pos": p_pos, "status": p_status
+        })
+
+    # 3. 輸出台灣時間更新紀錄與數據
+    tw_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M (台北時間)")
     output = {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "scoreboard": parse_scoreboard(scoreboard),
-        "free_agents": parse_free_agents(free_agents),
+        "updated_at": tw_time,
+        "matchup": my_matchup,
+        "waiver_targets": waiver_targets
     }
+
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, indent=2)
-    print("data.json updated")
-
+    print("data.json 更新成功！")
 
 if __name__ == "__main__":
     main()
