@@ -49,6 +49,8 @@ def main():
 
     # 1. 抓取本週對戰 (Scoreboard)
     sb_res = requests.get(f"{base_url}/scoreboard?format=json", headers=headers)
+    if sb_res.status_code != 200:
+        print("Yahoo 詳細錯誤內容：", sb_res.text)
     sb_res.raise_for_status()
     sb_data = sb_res.json()["fantasy_content"]["league"][1]["scoreboard"]
     week = sb_data.get("week", "?")
