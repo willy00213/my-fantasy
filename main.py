@@ -9,7 +9,6 @@ REFRESH_TOKEN = os.environ["YAHOO_REFRESH_TOKEN"]
 LEAGUE_ID = os.environ["LEAGUE_ID"]
 MY_TEAM_ID = str(os.environ["MY_TEAM_ID"])
 
-# Yahoo NBA 9-Cat 標準數據 ID 對照表
 STAT_MAP = {
     "5": "FG%", "8": "FT%", "10": "3PTM",
     "12": "PTS", "15": "REB", "16": "AST",
@@ -47,11 +46,12 @@ def main():
     headers = {"Authorization": f"Bearer {token}"}
     base_url = f"https://fantasysports.yahooapis.com/fantasy/v2/league/nba.l.{LEAGUE_ID}"
 
-    # 1. 抓取本週對戰 (Scoreboard)
+    # 1. 抓取本週對戰 (含詳細錯誤印出)
     sb_res = requests.get(f"{base_url}/scoreboard?format=json", headers=headers)
     if sb_res.status_code != 200:
         print("Yahoo 詳細錯誤內容：", sb_res.text)
     sb_res.raise_for_status()
+
     sb_data = sb_res.json()["fantasy_content"]["league"][1]["scoreboard"]
     week = sb_data.get("week", "?")
     matchups = sb_data["0"]["matchups"]
@@ -70,7 +70,7 @@ def main():
             my_matchup = {"week": week, "me": t2, "opp": t1}
             break
 
-    # 2. 抓取聯盟前 15 名可用球員 (Free Agents / Waivers，依本季實際排名排序)
+    # 2. 抓取聯盟前 15 名可用球員
     fa_res = requests.get(f"{base_url}/players;status=A;sort=AR;count=15?format=json", headers=headers)
     fa_res.raise_for_status()
     players_node = fa_res.json()["fantasy_content"]["league"][1]["players"]
@@ -95,7 +95,7 @@ def main():
             "name": p_name, "team": p_team, "pos": p_pos, "status": p_status
         })
 
-    # 3. 輸出台灣時間更新紀錄與數據
+    # 3. 輸出 JSON
     tw_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M (台北時間)")
     output = {
         "updated_at": tw_time,
