@@ -40,6 +40,8 @@ def yahoo_get(token: str, path: str) -> dict:
         params={"format": "json"},
         timeout=30,
     )
+    if not resp.ok:
+        print(f"Yahoo API {resp.status_code} for {path}: {resp.text[:500]}")
     resp.raise_for_status()
     return resp.json()
 
