@@ -9,20 +9,22 @@
   main { max-width:720px; margin:0 auto; padding:16px; }
   h1 { font-size:20px; } h2 { font-size:16px; margin-top:24px; }
   .card { background:#1a1d24; border-radius:12px; padding:12px; margin:10px 0; }
-  .me { border:1px solid #f5a623; }
-  .row { display:flex; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid #2a2e38; }
-  .row:last-child { border-bottom:none; }
   .muted { color:#9aa0a6; font-size:13px; }
   table { width:100%; border-collapse:collapse; font-size:14px; }
   td, th { padding:6px 4px; text-align:left; border-bottom:1px solid #2a2e38; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .win { color:#f5a623; font-weight:700; }
 </style>
 </head>
 <body>
 <main>
   <h1>MyFantasyAnalyzer</h1>
   <p class="muted" id="updated">載入中…</p>
-  <h2>本週對戰</h2>
-  <div id="matchups"></div>
+  <h2 id="matchup-title">本週對戰</h2>
+  <div class="card"><table>
+    <thead><tr><th>項目</th><th class="num" id="me-name">我</th><th class="num" id="opp-name">對手</th></tr></thead>
+    <tbody id="matchup"></tbody>
+  </table></div>
   <h2>自由球員補強名單（前 15）</h2>
   <div class="card"><table>
     <thead><tr><th>球員</th><th>位置</th><th>球隊</th><th>狀態</th></tr></thead>
@@ -30,21 +32,30 @@
   </table></div>
 </main>
 <script>
-fetch("data.json").then(r => r.json()).then(data => {
-  document.getElementById("updated").textContent =
-    "最後更新：" + new Date(data.generated_at).toLocaleString("zh-TW");
-  document.getElementById("matchups").innerHTML =
-    data.scoreboard.matchups.map(m =>
-      `<div class="card">` + m.teams.map(t =>
-        `<div class="row ${t.is_my_team ? "me" : ""}">
-           <span>${t.name}${t.is_my_team ? " ⭐" : ""}</span>
-           <span>${Object.values(t.stats).join(" · ")}</span>
-         </div>`).join("") + `</div>`
-    ).join("");
-  document.getElementById("agents").innerHTML =
-    data.free_agents.map(p =>
-      `<tr><td>${p.name}</td><td>${p.position}</td><td>${p.team}</td><td>${p.status || "-"}</td></tr>`
-    ).join("");
+const CATS = ["FG%","FT%","3PTM","PTS","REB","AST","ST","BLK","TO"];
+fetch("data.json").then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(data => {
+  document.getElementById("updated").textContent = "最後更新：" + (data.updated_at || "-");
+  const m = data.matchup;
+  if (m && m.me && m.opp) {
+    document.getElementById("matchup-title").textContent = "本週對戰（第 " + m.week + " 週）";
+    document.getElementById("me-name").textContent = m.me.name + " ⭐";
+    document.getElementById("opp-name").textContent = m.opp.name;
+    document.getElementById("matchup").innerHTML = CATS.map(c => {
+      const a = m.me.stats[c], b = m.opp.stats[c];
+      const av = parseFloat(a), bv = parseFloat(b);
+      let aw = "", bw = "";
+      if (!isNaN(av) && !isNaN(bv) && av !== bv) {
+        const meWins = c === "TO" ? av < bv : av > bv;
+        if (meWins) aw = " win"; else bw = " win";
+      }
+      return `<tr><td>${c}</td><td class="num${aw}">${a ?? "-"}</td><td class="num${bw}">${b ?? "-"}</td></tr>`;
+    }).join("");
+  } else {
+    document.getElementById("matchup").innerHTML = `<tr><td colspan="3">找不到你的對戰（檢查 MY_TEAM_ID）</td></tr>`;
+  }
+  document.getElementById("agents").innerHTML = (data.waiver_targets || []).map(p =>
+    `<tr><td>${p.name}</td><td>${p.pos}</td><td>${p.team}</td><td>${p.status || "-"}</td></tr>`
+  ).join("");
 }).catch(() => {
   document.getElementById("updated").textContent = "尚無 data.json，請先跑一次 workflow。";
 });
